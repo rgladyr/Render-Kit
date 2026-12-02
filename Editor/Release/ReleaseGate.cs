@@ -65,8 +65,9 @@ namespace PaperFly.RenderKit.Release
 
         private static bool HandleRequest()
         {
-            // Первая строка запроса — его номер, вторая — режим: push, release при отправке тега версии,
-            // commit при коммите у художника (дальше — файлы коммита) или accept при коммите новой версии локации в игре.
+            // Первая строка запроса — его номер, вторая — режим: push или release при отправке тега версии
+            // (дальше — предупреждения хука), commit при коммите у художника (дальше — файлы коммита)
+            // или accept при коммите новой версии локации в игре.
             var request = File.ReadAllLines(RequestPath);
             File.Delete(RequestPath);
 
@@ -95,6 +96,12 @@ namespace PaperFly.RenderKit.Release
             }
             else
             {
+                // При отправке дальше идут предупреждения хука, например о забытом теге: Git-клиент может их не показать.
+                foreach (var warning in request.Skip(2).Where(line => line.Trim().Length > 0))
+                {
+                    Debug.LogWarning($"{PushPrefix} {warning}");
+                }
+
                 errors =
                     ReleaseChecks.Run(string.Equals(
                         mode,

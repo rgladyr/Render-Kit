@@ -292,6 +292,60 @@ function Get-ManifestCommitErrors([string[]] $folders) {
     return $errors
 }
 
+# Выпуск в игре — это коммит с манифестом и тегом версии. Коммит без тега законен (проверочная версия),
+# но если в нём новый манифест, тег скорее всего забыли: без него разработчик не сможет принять версию.
+function Get-TagWarnings([string[]] $pushedRefs) {
+    $warnings = @()
+    $pushedTags = @{}
+    $pushedObjects = @()
+
+    foreach ($pushedRef in $pushedRefs) {
+        $name = ($pushedRef -split ':')[0]
+        $pushedObject = ($pushedRef -split ':')[-1]
+        $pushedObjects += $pushedObject
+
+        if ($name -like 'refs/tags/*') {
+            $pushedTags[$name.Substring('refs/tags/'.Length)] = (git rev-parse "$pushedObject^{commit}").Trim()
+        }
+    }
+
+    foreach ($folder in Get-PackageFolders) {
+        $manifestPath = "$($folder.Replace('\', '/'))/$ManifestFileName"
+
+        # Только коммиты, которых ещё нет на сервере: о прошлых отправках уже предупреждали.
+        $commits = @(git rev-list $pushedObjects --not --remotes -- $manifestPath)
+
+        foreach ($commit in $commits) {
+            $text = git show "${commit}:$manifestPath" 2>$null
+
+            if ($LASTEXITCODE -ne 0) {
+                continue
+            }
+
+            $version = ($text -join "`n" | ConvertFrom-Json).version
+            $short = $commit.Substring(0, 7)
+
+            if ($pushedTags[$version] -eq $commit) {
+                continue
+            }
+
+            $tagged = git rev-parse -q --verify "refs/tags/$version^{commit}"
+
+            if (-not $tagged) {
+                $warnings += "Коммит $short с манифестом версии $version отправляется без тега ${version}: в игре это будет проверочная версия, принять её нельзя. Если это выпуск, поставьте в Fork тег $version на этот коммит и отправьте его."
+            }
+            elseif ($tagged.Trim() -ne $commit) {
+                $warnings += "Тег $version стоит не на коммите $short с манифестом этой версии, а на $($tagged.Trim().Substring(0, 7)). Игра примет только коммит с тегом и совпадающим манифестом."
+            }
+            elseif (-not (git ls-remote --tags origin "refs/tags/$version") -and $LASTEXITCODE -eq 0) {
+                $warnings += "Тег $version на коммите $short есть только у вас: отправьте его вместе с коммитом (в Fork — галочка отправки тегов при push)."
+            }
+        }
+    }
+
+    return $warnings
+}
+
 function Get-ReleaseErrors([string[]] $pushedRefs) {
     $errors = @()
     $head = (git rev-parse HEAD).Trim()
@@ -405,6 +459,14 @@ if ($PushedRefs -and -not $isAcceptance) {
         $releaseErrors | ForEach-Object { Write-Host "  - $_" }
 
         exit 1
+    }
+
+    # Предупреждения передаются и в Unity: Git-клиент может не показать вывод хука, если push прошёл.
+    $requestFiles = @(Get-TagWarnings $PushedRefs)
+
+    if ($requestFiles.Count -gt 0) {
+        Write-Host "Внимание, push не остановлен:"
+        $requestFiles | ForEach-Object { Write-Host "  - $_" }
     }
 }
 
