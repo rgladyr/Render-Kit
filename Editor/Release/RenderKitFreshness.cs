@@ -15,7 +15,8 @@ namespace PaperFly.RenderKit.Release
 {
     /// <summary>
     /// Держит Render Kit у художников на последнем коммите master: обновляет при открытии проекта
-    /// и сообщает проверке перед отправкой, если версия устарела.
+    /// и сообщает проверке перед отправкой, если версия устарела. В уже открытом проекте сам не обновляется:
+    /// художник обновляет его в Package Manager или перезапускает проект.
     /// </summary>
     /// <remarks>
     /// Работает только для Render Kit, подключённого git-пакетом. Сабмодуль в игре и локальный путь
@@ -205,7 +206,8 @@ namespace PaperFly.RenderKit.Release
             var installed = package.git?.hash ?? string.Empty;
 
             return $"Render Kit устарел: в проекте {installed.Substring(0, Math.Min(7, installed.Length))}, на GitHub {remote.Substring(0, 7)}. "
-                 + "Откройте проект в Unity — Render Kit обновится сам, — проверьте локацию и повторите push.";
+                 + "Обновите его: Window → Package Manager → Render Kit → Update. Или закройте и снова откройте проект: "
+                 + "при открытии Render Kit обновится сам. Затем проверьте локацию и повторите push.";
         }
     }
 }

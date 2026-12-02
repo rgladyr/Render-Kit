@@ -291,7 +291,7 @@ namespace PaperFly.RenderKit.Acceptance
                 location.AssetFolder,
                 RenderKitRule,
                 affectsLocation
-                    ? $"Локация выпущена с Render Kit {manifest.renderKitVersion}, в игре стоит {renderKitVersion}. Отличается средняя цифра: изменились рендеринг или импорт, и картинка в игре может отличаться от той, что проверял художник. Художнику нужно открыть локацию (Render Kit обновится сам), проверить картинку и выпустить её заново."
+                    ? $"Локация выпущена с Render Kit {manifest.renderKitVersion}, в игре стоит {renderKitVersion}. Отличается средняя цифра: изменились рендеринг или импорт, и картинка в игре может отличаться от той, что проверял художник. Художнику нужно обновить Render Kit в проекте локации (Package Manager → Render Kit → Update или перезапуск проекта), проверить картинку и выпустить локацию заново."
                     : $"Локация выпущена с Render Kit {manifest.renderKitVersion}, в игре стоит {renderKitVersion}. Отличается только последняя цифра: изменились инструменты, картинка локации та же.");
         }
 
