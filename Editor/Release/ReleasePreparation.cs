@@ -9,6 +9,7 @@ using System.Text.RegularExpressions;
 using PaperFly.RenderKit.Validation;
 
 using UnityEditor;
+using UnityEditor.SceneManagement;
 
 using UnityEngine;
 
@@ -280,8 +281,40 @@ namespace PaperFly.RenderKit.Release
                 : null;
         }
 
+        // Манифест считается по файлам на диске: несохранённая правка в него не попадёт,
+        // а потом уйдёт в коммит, и игра не примет версию.
+        private static bool SaveBeforeManifest()
+        {
+            var prefabStage = PrefabStageUtility.GetCurrentPrefabStage();
+
+            if (prefabStage != null
+             && prefabStage.scene.isDirty)
+            {
+                EditorUtility.DisplayDialog(
+                    DialogTitle,
+                    $"В Prefab Mode не сохранён {prefabStage.assetPath}. Сохраните его (Save) или отмените правки и запишите версию снова.",
+                    "Понятно");
+
+                return false;
+            }
+
+            if (!EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo())
+            {
+                return false;
+            }
+
+            AssetDatabase.SaveAssets();
+
+            return true;
+        }
+
         private void Write()
         {
+            if (!SaveBeforeManifest())
+            {
+                return;
+            }
+
             // Пока окно было открыто, файлы могли измениться, поэтому пакет проверяется ещё раз.
             if (ShowErrors(ReleaseChecks.Run(false)))
             {
