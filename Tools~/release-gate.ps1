@@ -118,6 +118,180 @@ function Get-PackageFolders {
     } | ForEach-Object { Split-Path $_ -Parent })
 }
 
+$ManifestFileName = 'release-manifest.json'
+$LfsPointerPrefix = 'version https://git-lfs.github.com/spec/'
+
+# Содержимое файла из индекса git побайтно: вывод git через конвейер PowerShell портит двоичные файлы.
+function Get-IndexBytes([string] $blob) {
+    $info = New-Object System.Diagnostics.ProcessStartInfo
+    $info.FileName = 'git'
+    $info.Arguments = "cat-file blob $blob"
+    $info.UseShellExecute = $false
+    $info.RedirectStandardOutput = $true
+
+    $process = [System.Diagnostics.Process]::Start($info)
+    $buffer = New-Object System.IO.MemoryStream
+    $process.StandardOutput.BaseStream.CopyTo($buffer)
+    $process.WaitForExit()
+
+    return , $buffer.ToArray()
+}
+
+function Get-Sha256([byte[]] $bytes) {
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+
+    try {
+        return -join ($sha.ComputeHash($bytes) | ForEach-Object { $_.ToString('x2') })
+    }
+    finally {
+        $sha.Dispose()
+    }
+}
+
+# Тот же хеш, что ManifestBuilder.Hash в Unity: SHA-256 содержимого, в котором CRLF заменён на LF.
+# Цикл по байтам на C#: в PowerShell он слишком медленный для моделей в десятки мегабайт.
+Add-Type -TypeDefinition @'
+public static class PaperFlyManifestHash
+{
+    public static byte[] RemoveCarriageReturns(byte[] bytes)
+    {
+        var normalized = new byte[bytes.Length];
+        var length = 0;
+
+        for (var index = 0; index < bytes.Length; index++)
+        {
+            if (bytes[index] != 13 || index + 1 >= bytes.Length || bytes[index + 1] != 10)
+            {
+                normalized[length++] = bytes[index];
+            }
+        }
+
+        System.Array.Resize(ref normalized, length);
+
+        return normalized;
+    }
+}
+'@
+
+function Get-ManifestHash([byte[]] $bytes) {
+    return Get-Sha256 ([PaperFlyManifestHash]::RemoveCarriageReturns($bytes))
+}
+
+function Test-LfsPointer([byte[]] $bytes) {
+    $prefix = [System.Text.Encoding]::ASCII.GetBytes($LfsPointerPrefix)
+
+    if ($bytes.Length -lt $prefix.Length) {
+        return $false
+    }
+
+    for ($index = 0; $index -lt $prefix.Length; $index++) {
+        if ($bytes[$index] -ne $prefix[$index]) {
+            return $false
+        }
+    }
+
+    return $true
+}
+
+# Хеш файла в том виде, в каком он уйдёт в коммит. У файла в LFS в индексе лежит указатель,
+# а манифест считается по самому файлу: берётся файл с диска, если указатель описывает именно его.
+function Get-IndexFileHash([string] $blob, [string] $path) {
+    $bytes = Get-IndexBytes $blob
+
+    if (-not (Test-LfsPointer $bytes)) {
+        return Get-ManifestHash $bytes
+    }
+
+    $pointer = [System.Text.Encoding]::ASCII.GetString($bytes)
+    $match = [regex]::Match($pointer, 'oid sha256:([0-9a-f]{64})')
+
+    if (-not $match.Success -or -not (Test-Path -LiteralPath $path)) {
+        return $null
+    }
+
+    $diskBytes = [System.IO.File]::ReadAllBytes((Join-Path $project $path))
+
+    if ((Get-Sha256 $diskBytes) -ne $match.Groups[1].Value) {
+        return $null
+    }
+
+    return Get-ManifestHash $diskBytes
+}
+
+# Коммит с манифестом выпуска — это выпуск: всё, что уходит в коммит, должно совпасть с манифестом.
+# Иначе после «Подготовить выпуск» что-то поменяли (например, применили Overrides), и игра не примет версию.
+# Рабочие коммиты без манифеста не проверяются: после выпуска файлы законно расходятся со старым манифестом.
+function Get-ManifestCommitErrors([string[]] $folders) {
+    $errors = @()
+
+    foreach ($folder in $folders) {
+        $manifestPath = "$folder/$ManifestFileName"
+
+        if (-not (git -c core.quotepath=off diff --cached --name-only --diff-filter=ACMR -- $manifestPath)) {
+            continue
+        }
+
+        $manifest = (git show ":$manifestPath") -join "`n" | ConvertFrom-Json
+        $redo = "Сохраните всё в Unity, заново выполните «Подготовить выпуск» и добавьте в коммит манифест вместе с файлами."
+
+        $indexFiles = @{}
+
+        foreach ($line in @(git -c core.quotepath=off ls-files --stage -- $folder)) {
+            # Строка: «режим blob стадия<TAB>путь».
+            $parts = $line -split "`t", 2
+            $relative = $parts[1].Substring($folder.Length + 1)
+
+            if (-not $relative.StartsWith($ManifestFileName, [System.StringComparison]::OrdinalIgnoreCase)) {
+                $indexFiles[$relative] = @{ Blob = ($parts[0] -split ' ')[1]; Path = $parts[1] }
+            }
+        }
+
+        $packageFile = $indexFiles['package.json']
+
+        if ($packageFile) {
+            $package = (git show ":$($packageFile.Path)") -join "`n" | ConvertFrom-Json
+
+            if ($package.version -ne $manifest.version) {
+                $errors += "$folder`: в манифесте выпуска версия $($manifest.version), а в коммите package.json с версией $($package.version). $redo"
+            }
+        }
+
+        $listed = @{}
+
+        foreach ($entry in $manifest.files) {
+            $listed[$entry.path] = $true
+            $file = $indexFiles[$entry.path]
+
+            if (-not $file) {
+                $errors += "$folder/$($entry.path) есть в манифесте выпуска, но не попадает в коммит. $redo"
+                continue
+            }
+
+            # Unity дописывает в package.json служебные поля при подключении, поэтому в игре его хеш не сверяется. Здесь тоже.
+            if ($entry.path -eq 'package.json') {
+                continue
+            }
+
+            $hash = Get-IndexFileHash $file.Blob $file.Path
+
+            if ($null -eq $hash) {
+                $errors += "$($file.Path): файл в LFS, а на диске не та версия, что добавлена в коммит, поэтому сверить его с манифестом нельзя. Добавьте в коммит файл с диска или верните его к версии из коммита."
+            }
+            elseif ($hash -ne $entry.hash) {
+                $errors += "$($file.Path) изменён после «Подготовить выпуск»: в коммите не тот файл, что записан в манифесте выпуска. $redo"
+            }
+        }
+
+        foreach ($relative in $indexFiles.Keys | Sort-Object) {
+            if (-not $listed.ContainsKey($relative)) {
+                $errors += "$folder/$relative попадает в коммит, но его нет в манифесте выпуска: файл добавлен после «Подготовить выпуск». $redo"
+            }
+        }
+    }
+
+    return $errors
+}
+
 function Get-ReleaseErrors([string[]] $pushedRefs) {
     $errors = @()
     $head = (git rev-parse HEAD).Trim()
@@ -188,11 +362,21 @@ elseif ($isCommit) {
     $folders = @(Get-PackageFolders | ForEach-Object { $_.Replace('\', '/') })
 
     if ($folders.Count -gt 0) {
-        $requestFiles = @(git diff --cached --name-only --diff-filter=ACMR -- $folders)
+        $requestFiles = @(git -c core.quotepath=off diff --cached --name-only --diff-filter=ACMR -- $folders)
     }
 
     if ($requestFiles.Count -eq 0) {
         exit 0
+    }
+
+    # Сверка с манифестом идёт без Unity, поэтому выполняется и при закрытом проекте.
+    $manifestErrors = @(Get-ManifestCommitErrors $folders)
+
+    if ($manifestErrors.Count -gt 0) {
+        Write-Host "Манифест выпуска не совпадает с файлами коммита, $cancelled`:"
+        $manifestErrors | ForEach-Object { Write-Host "  - $_" }
+
+        exit 1
     }
 
     if (-not (Test-UnityOpen $project)) {
