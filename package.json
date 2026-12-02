@@ -1,6 +1,6 @@
 {
   "name": "com.paperfly.renderkit",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "displayName": "PaperFly Render Kit",
   "description": "Общие настройки проекта и валидаторы локаций для художников и разработчиков PaperFly.",
   "unity": "6000.0"
