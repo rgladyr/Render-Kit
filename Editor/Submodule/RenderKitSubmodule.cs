@@ -14,7 +14,8 @@ using PackageInfo = UnityEditor.PackageManager.PackageInfo;
 namespace PaperFly.RenderKit.Submodule
 {
     /// <summary>
-    /// Обслуживает Render Kit, подключённый к игре сабмодулем: настраивает Smart Merge и предупреждает о detached HEAD.
+    /// Обслуживает Render Kit, подключённый к игре сабмодулем: настраивает Smart Merge, предупреждает о detached HEAD
+    /// и ставит хук, который не отправляет изменения в master без новой версии.
     /// </summary>
     /// <remarks>
     /// <para>Сабмодуль лежит в Packages, поэтому Unity берёт его как встроенный пакет, и его можно править прямо в игре.
@@ -32,6 +33,24 @@ namespace PaperFly.RenderKit.Submodule
         private const string MergeToolRelativePath = "Tools/UnityYAMLMerge.exe";
 
         private const string GitEntry = ".git";
+
+        private const string HookName = "pre-push";
+
+        private const string HookMarker = "# PaperFly Render Kit: версия Render Kit перед отправкой";
+
+        // Git запускает хук из корня рабочей копии сабмодуля, поэтому путь к скрипту относительный.
+        private const string VersionHook =
+            "#!/bin/sh\n"
+          + HookMarker + "\n"
+          + "# Файл создаётся Render Kit при открытии игры, правки будут перезаписаны.\n"
+          + "\n"
+          + "# Git передаёт строки \"<локальная ссылка> <объект> <удалённая ссылка> <объект>\".\n"
+          + "pushed=$(awk '$1 != \"(delete)\" && $2 !~ /^0+$/ { print $3 \":\" $2 \":\" $4 }')\n"
+          + "\n"
+          + "if [ -n \"$pushed\" ]\n"
+          + "then\n"
+          + "  powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"Tools~/renderkit-push.ps1\" $pushed || exit 1\n"
+          + "fi\n";
 
         static RenderKitSubmodule()
         {
@@ -71,6 +90,61 @@ namespace PaperFly.RenderKit.Submodule
 
             await ConfigureMergeDriver(folder);
             await WarnIfDetached(folder);
+            await InstallVersionHook(folder);
+        }
+
+        // Приём в игре замечает правку Render Kit только по новой версии, поэтому отправка в master без неё запрещена.
+        private static async Task InstallVersionHook(string folder)
+        {
+            var hooks =
+                await GitRunner.RunAsync(
+                    folder,
+                    "rev-parse --git-path hooks");
+
+            if (!hooks.IsSuccess)
+            {
+                Debug.LogWarning($"{LogPrefix} Не удалось найти папку хуков сабмодуля: {hooks.Error}");
+
+                return;
+            }
+
+            // Для сабмодуля git отвечает абсолютным путём в .git/modules игры, для обычного клона — относительным.
+            var hookPath =
+                Path.Combine(
+                    folder,
+                    hooks.Output.Trim(),
+                    HookName);
+
+            var current =
+                File.Exists(hookPath)
+                    ? File.ReadAllText(hookPath)
+                    : null;
+
+            if (string.Equals(
+                    current,
+                    VersionHook,
+                    StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            // Чужой хук сохраняется рядом, чтобы его можно было вернуть.
+            if (current != null
+             && !current.Contains(HookMarker))
+            {
+                File.Copy(
+                    hookPath,
+                    hookPath + ".backup",
+                    true);
+            }
+
+            Directory.CreateDirectory(Path.GetDirectoryName(hookPath));
+
+            File.WriteAllText(
+                hookPath,
+                VersionHook);
+
+            Debug.Log($"{LogPrefix} В сабмодуле установлен хук {HookName}: изменения Render Kit нельзя отправить в master без новой версии в package.json.");
         }
 
         private static async Task ConfigureMergeDriver(string folder)
