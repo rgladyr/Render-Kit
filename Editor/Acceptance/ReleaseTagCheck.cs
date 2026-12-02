@@ -45,6 +45,31 @@ namespace PaperFly.RenderKit.Acceptance
                                   TagPrefix + version,
                                   StringComparison.Ordinal));
 
+        // Без сети тег ищется в копии истории окна «Версии локаций»: её обновляют при выборе версии.
+        // Отсутствие тега в копии ничего не доказывает, тег могли отправить позже, поэтому ответ только «есть».
+        private static bool IsTaggedInHistory(
+            InstalledLocation location,
+            string version)
+        {
+            if (!GitInput.IsRevision(version))
+            {
+                return false;
+            }
+
+            var history =
+                new RepositoryHistory(
+                    Constants.HistoryCacheDirectory,
+                    location.Name,
+                    location.RepositoryUrl);
+
+            var taggedHash = history.ResolveAsync(TagPrefix + version).Result;
+
+            return string.Equals(
+                taggedHash,
+                location.CommitHash,
+                StringComparison.OrdinalIgnoreCase);
+        }
+
         /// <summary>
         /// Проверяет, стоит ли на подключённом коммите тег версии из манифеста.
         /// </summary>
@@ -83,6 +108,15 @@ namespace PaperFly.RenderKit.Acceptance
 
             if (!result.IsSuccess)
             {
+                if (IsTaggedInHistory(
+                        location,
+                        version))
+                {
+                    TaggedCache.Add(key);
+
+                    return true;
+                }
+
                 error = result.Error;
 
                 return null;
